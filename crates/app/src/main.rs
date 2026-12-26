@@ -1001,9 +1001,9 @@ fn run(graphics: Rc<graphics::Choice>) -> Result<(), Box<dyn std::error::Error>>
                     event,
                     WindowEvent::CursorMoved { .. } | WindowEvent::RedrawRequested
                 ) {
-                    window.with_winit_window(|w| {
-                        mac_titlebar::center_traffic_lights(w, TOP_BAR_HEIGHT)
-                    });
+                    if let Some(app) = theme_app.upgrade() {
+                        skin_frames::place_traffic_lights(&app);
+                    }
                 }
             }
             EventResult::Propagate
