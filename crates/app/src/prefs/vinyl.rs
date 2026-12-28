@@ -253,8 +253,15 @@ impl Prefs {
                 )
             },
         ];
+        let thru = wired
+            && self
+                .registry
+                .get(&format!("[Channel{}]", deck + 1), "passthrough")
+                .is_some_and(|c| c.get_bool());
         let state = if !wired {
             tr_str!("Pick an input to use vinyl control on this deck.")
+        } else if thru {
+            tr_str!("Thru: the deck plays this input as it is, and the record drives nothing.")
         } else {
             status_text(status)
         };

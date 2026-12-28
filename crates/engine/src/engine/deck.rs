@@ -327,6 +327,9 @@ impl Deck {
     }
 
     pub(super) fn speed(&self) -> f64 {
+        if let Some(s) = self.vinyl.speed() {
+            return s;
+        }
         self.sync_speed
             .unwrap_or_else(|| 1.0 + self.c.rate.get() * self.c.rate_range.get() * self.rate_dir())
     }

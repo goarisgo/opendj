@@ -556,6 +556,33 @@ pub fn input_devices() -> Vec<OutputDevice> {
     devices::inputs()
 }
 
+/// Picks a device matching `name` when several share a description (for
+/// example on PipeWire, where an `Audio/Sink` is exposed as `Duplex` for
+/// loopback capture alongside the real `Audio/Source` `Input` node with the
+/// same description). A dedicated device of `preferred` direction wins over
+/// `Duplex`; otherwise the first match is returned.
+fn prefer_direction<T>(
+    candidates: impl IntoIterator<Item = (cpal::DeviceDirection, T)>,
+    preferred: cpal::DeviceDirection,
+) -> Option<T> {
+    let mut fallback = None;
+    for (dir, item) in candidates {
+        if dir == preferred {
+            return Some(item);
+        }
+        if fallback.is_none() {
+            fallback = Some(item);
+        }
+    }
+    fallback
+}
+
+fn device_direction(d: &cpal::Device) -> cpal::DeviceDirection {
+    d.description()
+        .map(|d| d.direction())
+        .unwrap_or(cpal::DeviceDirection::Unknown)
+}
+
 /// The input device called `name`, or the default one for an empty name.
 /// An ASIO device found before is taken as it was found (see [`find`]).
 fn find_input(name: &str) -> Option<cpal::Device> {
@@ -573,7 +600,13 @@ fn find_input(name: &str) -> Option<cpal::Device> {
     let found = host
         .input_devices()
         .ok()
-        .and_then(|mut list| list.find(|d| device_name(d) == own))
+        .and_then(|list| {
+            prefer_direction(
+                list.filter(|d| device_name(d) == own)
+                    .map(|d| (device_direction(&d), d)),
+                cpal::DeviceDirection::Input,
+            )
+        })
         .or_else(|| saved_before_pipewire(name, true));
     if let Some(d) = &found {
         keep(name, d);
@@ -667,7 +700,13 @@ fn look(name: &str) -> Option<cpal::Device> {
     let found = host
         .output_devices()
         .ok()
-        .and_then(|mut list| list.find(|d| device_name(d) == own))
+        .and_then(|list| {
+            prefer_direction(
+                list.filter(|d| device_name(d) == own)
+                    .map(|d| (device_direction(&d), d)),
+                cpal::DeviceDirection::Output,
+            )
+        })
         .or_else(|| saved_before_pipewire(name, false));
     match &found {
         Some(d) => keep(name, d),
@@ -838,6 +877,7 @@ pub(crate) struct Outputs {
 
 impl Outputs {
     pub(crate) fn new(engine: Engine, setup: &AudioSetup, health: Arc<Health>) -> Self {
+        ignore_realtime_soft_limit();
         let rate = engine.sample_rate();
         let mut o = Self {
             // The callbacks only ever try-lock, so they never wait.
@@ -1930,6 +1970,23 @@ fn input_stream(
     Ok(Opened { stream, closing })
 }
 
+/// `cpal`'s Linux real-time thread promotion (`audio_thread_priority`) sets
+/// `RLIMIT_RTTIME`'s soft limit (`rlim_cur`) to a single buffer period (a
+/// few milliseconds) so callers can observe overruns via `SIGXCPU`, while
+/// keeping `rtkit`'s hard limit (`rlim_max`, 200 ms) enforced with
+/// `SIGKILL`. Ignore `SIGXCPU` so a brief callback overrun or stream
+/// teardown is treated as an ordinary xrun rather than dumping core.
+#[cfg(target_os = "linux")]
+fn ignore_realtime_soft_limit() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        libc::signal(libc::SIGXCPU, libc::SIG_IGN);
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+fn ignore_realtime_soft_limit() {}
+
 fn build_input<T>(
     device: &cpal::Device,
     config: &cpal::SupportedStreamConfig,
@@ -1941,6 +1998,7 @@ where
     T: SizedSample,
     f32: FromSample<T>,
 {
+    ignore_realtime_soft_limit();
     let channels = config.channels() as usize;
     let mut scratch = vec![0.0f32; 16_384 * channels];
     device
@@ -2046,6 +2104,7 @@ where
     T: SizedSample + FromSample<f32>,
 {
     // Scratch buffer, sized generously up front so the callback does not allocate.
+    ignore_realtime_soft_limit();
     let channels = config.channels() as usize;
     let mut scratch = vec![0.0f32; 16_384 * channels];
     device
@@ -2348,5 +2407,32 @@ mod tests {
         assert!(health.lost.load(Ordering::Acquire));
         health.stream_error(&ErrorKind::RealtimeDenied.into());
         assert!(health.realtime_denied.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn prefers_dedicated_input_over_pipewire_sink_monitor() {
+        use cpal::DeviceDirection::{Duplex, Input};
+        // PipeWire lists `pro-output-0` (Duplex monitor) before `pro-input-0` (Input)
+        // with the exact same description.
+        let picked = prefer_direction([(Duplex, "pro-output-0"), (Input, "pro-input-0")], Input);
+        assert_eq!(picked, Some("pro-input-0"));
+        // Falls back to Duplex when no dedicated Input exists (e.g. ASIO/ALSA
+        // duplex hardware or a loopback-only sink).
+        let fallback = prefer_direction([(Duplex, "duplex-card")], Input);
+        assert_eq!(fallback, Some("duplex-card"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ignores_sigxcpu_from_realtime_soft_limit() {
+        ignore_realtime_soft_limit();
+        let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
+        assert_eq!(
+            unsafe { libc::sigaction(libc::SIGXCPU, std::ptr::null(), &mut current) },
+            0
+        );
+        assert_eq!(current.sa_sigaction, libc::SIG_IGN);
+        // Raising SIGXCPU must be harmless once ignored.
+        assert_eq!(unsafe { libc::raise(libc::SIGXCPU) }, 0);
     }
 }

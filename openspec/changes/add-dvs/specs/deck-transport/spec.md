@@ -30,3 +30,9 @@ A deck set to timecode SHALL follow the speed, direction and position of the vin
 #### Scenario: Mixer preset
 - **WHEN** a DVS mixer from the list is connected and picked under Set up for
 - **THEN** each deck it has takes its timecode from that mixer's input pair for that deck, with vinyl control on
+
+#### Scenario: Mode menu
+- **WHEN** the DJ picks Thru from the deck's mode badge
+- **THEN** the deck plays its timecode input
+- **WHEN** they pick Internal
+- **THEN** vinyl control turns off and the badge shows INT

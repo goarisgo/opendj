@@ -2297,6 +2297,16 @@ fn run(graphics: Rc<graphics::Choice>) -> Result<(), Box<dyn std::error::Error>>
                 .put_back(deck.max(0) as usize, &engine);
         });
     }
+    {
+        let registry = registry.clone();
+        app.global::<DeckActions>()
+            .on_vinyl_pick(move |deck, pick| {
+                let d = (deck.max(0) as usize).min(opendj_engine::NUM_DECKS - 1);
+                if let Some(v) = vinyl::pick(&registry, d, pick, &vinyl::load(d)) {
+                    vinyl::save(d, &v);
+                }
+            });
+    }
     // Switched off or on from the crossfader's menu, a controller or a
     // script: remembered for next time, as the Settings switch is.
     let xfader_enabled = registry.create(

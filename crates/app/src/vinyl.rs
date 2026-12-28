@@ -273,6 +273,47 @@ pub fn apply_deck(
     result
 }
 
+/// The deck header's vinyl mode menu order: 0 Absolute, 1 Relative,
+/// 2 Constant, 3 Internal (vinyl control off), 4 Thru (plays the input).
+pub const PICK_INTERNAL: i32 = 3;
+/// Thru (passthrough): plays the turntable input through the deck.
+pub const PICK_THRU: i32 = 4;
+
+/// Applies a pick from the deck's vinyl mode menu (0–2 modes,
+/// [`PICK_INTERNAL`], [`PICK_THRU`]) to `[ChannelN]`. Returns the updated
+/// settings to save, or `None` for Thru so restarting never opens on raw
+/// timecode audio.
+pub fn pick(
+    registry: &ControlRegistry,
+    deck: usize,
+    pick: i32,
+    saved: &DeckVinyl,
+) -> Option<DeckVinyl> {
+    let group = format!("[Channel{}]", deck + 1);
+    let set = |item: &str, value: f64| {
+        if let Some(c) = registry.get(&group, item) {
+            c.set(value);
+        }
+    };
+    if pick == PICK_THRU {
+        set("passthrough", 1.0);
+        return None;
+    }
+    set("passthrough", 0.0);
+    let mut next = saved.clone();
+    if pick == PICK_INTERNAL {
+        next.enabled = false;
+        set("vinylcontrol_enabled", 0.0);
+    } else {
+        let mode = pick.clamp(0, 2) as u8;
+        next.mode = mode;
+        next.enabled = true;
+        set("vinylcontrol_mode", mode as f64);
+        set("vinylcontrol_enabled", 1.0);
+    }
+    Some(next)
+}
+
 /// The deck Settings › Audio › Vinyl shows, whose scope is drawn.
 static SCOPE_DECK: AtomicUsize = AtomicUsize::new(0);
 
@@ -403,5 +444,52 @@ mod tests {
             scope_path(&frames),
             "M 90.0 50.0 L 50.0 10.0 L 10.0 50.0 L 50.0 90.0"
         );
+    }
+
+    #[test]
+    fn the_deck_menu_sets_the_controls_and_keeps_all_but_thru() {
+        let reg = ControlRegistry::new();
+        let g = "[Channel2]";
+        let enabled = reg.create(
+            g,
+            "vinylcontrol_enabled",
+            0.0,
+            0.0,
+            1.0,
+            opendj_control::Behavior::Free,
+        );
+        let mode = reg.create(
+            g,
+            "vinylcontrol_mode",
+            0.0,
+            0.0,
+            2.0,
+            opendj_control::Behavior::Free,
+        );
+        let pass = reg.create(
+            g,
+            "passthrough",
+            0.0,
+            0.0,
+            1.0,
+            opendj_control::Behavior::Free,
+        );
+        let saved = DeckVinyl::default();
+
+        let rel = pick(&reg, 1, 1, &saved).unwrap();
+        assert_eq!(mode.get(), 1.0);
+        assert_eq!(enabled.get(), 1.0);
+        assert_eq!(pass.get(), 0.0);
+        assert_eq!(rel.mode, 1);
+        assert!(rel.enabled);
+
+        assert!(pick(&reg, 1, PICK_THRU, &rel).is_none());
+        assert_eq!(pass.get(), 1.0);
+        assert_eq!(enabled.get(), 1.0);
+
+        let internal = pick(&reg, 1, PICK_INTERNAL, &rel).unwrap();
+        assert_eq!(pass.get(), 0.0);
+        assert_eq!(enabled.get(), 0.0);
+        assert!(!internal.enabled);
     }
 }

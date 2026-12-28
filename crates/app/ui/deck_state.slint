@@ -240,6 +240,9 @@ export global DeckActions {
     // played in this History session ("" otherwise).
     in property <[string]> played-notes;
     callback put-back(deck: int);
+    // Picks a mode from the deck's vinyl badge menu: 0 Absolute, 1 Relative,
+    // 2 Constant, 3 Internal, 4 Thru (see vinyl.rs `pick`).
+    callback vinyl-pick(deck: int, pick: int);
     // Unloads `deck`, as its eject button: the engine leaves a playing deck
     // alone.
     public function eject(deck: int) {

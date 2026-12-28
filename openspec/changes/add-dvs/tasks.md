@@ -9,6 +9,7 @@
 - [ ] 1.5 Hardware tuning: latency measurement, filter tuning
 - [x] 1.7 Per-mixer channel presets (Settings › Audio › Vinyl › Set up for)
 - [x] 1.6 Update the matching user guide page in website/docs/src/content/docs/guide
+- [x] 1.8 Mode menu on the deck badge: Absolute, Relative, Constant, Internal and Thru
 
 ## Workflow follow-up
 

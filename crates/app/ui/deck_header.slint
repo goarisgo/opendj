@@ -671,12 +671,16 @@ export component Header inherits Rectangle {
     property <float> groove-bpm: Controls.value(Controls.resolve(groove-group, "bpm"), Controls.tick);
     property <bool> playing: Controls.value(Controls.resolve(group, "play"), Controls.tick) > 0;
     property <bool> groove-following: Controls.value(Controls.resolve(groove-group, "following"), Controls.tick) > 0;
-    // Timecode vinyl drives the deck: its mode (0 absolute, 1 relative,
-    // 2 constant) shows as a chip by the title, bright while the record
-    // is read, dim with no signal.
+    // Timecode vinyl on the deck: shown while an input is wired, vinyl
+    // control is on, or passthrough plays the input. Clicking the badge
+    // opens the mode menu (0 absolute, 1 relative, 2 constant, 3 internal,
+    // 4 thru).
     property <bool> vinyl: Controls.value(Controls.resolve(group, "vinylcontrol_enabled"), Controls.tick) > 0;
+    property <bool> vinyl-input: Controls.value(Controls.resolve(group, "input_configured"), Controls.tick) > 0;
+    property <bool> vinyl-thru: Controls.value(Controls.resolve(group, "passthrough"), Controls.tick) > 0;
     property <int> vinyl-mode: Controls.value(Controls.resolve(group, "vinylcontrol_mode"), Controls.tick);
     property <int> vinyl-status: Controls.value(Controls.resolve(group, "vinylcontrol_status"), Controls.tick);
+    property <int> vinyl-pick: vinyl-thru ? 4 : !vinyl ? 3 : vinyl-mode;
     property <string> looper-group: "[Looper" + (deck + 1) + "]";
     property <bool> looper: Controls.value(Controls.resolve(looper-group, "enabled"), Controls.tick) > 0;
     property <float> looper-bpm: Controls.value(Controls.resolve(looper-group, "bpm"), Controls.tick);
@@ -808,20 +812,64 @@ export component Header inherits Rectangle {
                                 }
                             }
                         }
-                        if vinyl: VerticalLayout {
+                        if vinyl-input || vinyl || vinyl-thru: VerticalLayout {
                             alignment: center;
-                            Rectangle {
-                                property <color> ink: vinyl-status == 1 ? tint : vinyl-status == 2 ? Theme.text : Theme.text-dim;
+                            vinyl-chip := Rectangle {
+                                property <color> ink: vinyl-pick == 4 ? tint : vinyl-pick == 3 ? Theme.text-dim : vinyl-status == 1 ? tint : vinyl-status == 2 ? Theme.text : Theme.text-dim;
                                 height: vinyl-text.preferred-height + 4px;
                                 width: vinyl-text.preferred-width + 12px;
                                 border-radius: self.height / 2;
                                 border-width: 1px;
-                                border-color: self.ink;
+                                border-color: vinyl-ta.has-hover ? Theme.text : self.ink;
                                 vinyl-text := Text {
-                                    text: vinyl-mode == 1 ? "REL" : vinyl-mode == 2 ? "CONST" : "ABS";
+                                    text: (vinyl-pick == 4 ? "THRU" : vinyl-pick == 3 ? "INT" : vinyl-pick == 1 ? "REL" : vinyl-pick == 2 ? "CONST" : "ABS") + " ▾";
                                     color: parent.ink;
                                     font-size: compact ? 9px : 10px;
                                     font-weight: 700;
+                                }
+                                vinyl-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { vinyl-menu.show(); }
+                                }
+                                vinyl-menu := PopupWindow {
+                                    x: 0;
+                                    y: vinyl-chip.height + 2px;
+                                    width: 240px;
+                                    height: 5 * 36px + 8px;
+                                    GrooveMenuBackground { }
+                                    VerticalLayout {
+                                        padding: 4px;
+                                        GrooveMenuItem {
+                                            text: @tr("Absolute");
+                                            detail: @tr("Plays where the needle is");
+                                            checked: vinyl-pick == 0;
+                                            clicked => { DeckActions.vinyl-pick(deck, 0); }
+                                        }
+                                        GrooveMenuItem {
+                                            text: @tr("Relative");
+                                            detail: @tr("Follows the record's speed only");
+                                            checked: vinyl-pick == 1;
+                                            clicked => { DeckActions.vinyl-pick(deck, 1); }
+                                        }
+                                        GrooveMenuItem {
+                                            text: @tr("Constant");
+                                            detail: @tr("Keeps the record's speed");
+                                            checked: vinyl-pick == 2;
+                                            clicked => { DeckActions.vinyl-pick(deck, 2); }
+                                        }
+                                        GrooveMenuItem {
+                                            text: @tr("Internal");
+                                            detail: @tr("The deck plays on its own");
+                                            checked: vinyl-pick == 3;
+                                            clicked => { DeckActions.vinyl-pick(deck, 3); }
+                                        }
+                                        GrooveMenuItem {
+                                            text: @tr("Thru");
+                                            detail: @tr("Plays the turntable as a normal record");
+                                            checked: vinyl-pick == 4;
+                                            clicked => { DeckActions.vinyl-pick(deck, 4); }
+                                        }
+                                    }
                                 }
                             }
                         }

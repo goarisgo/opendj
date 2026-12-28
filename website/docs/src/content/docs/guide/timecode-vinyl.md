@@ -41,8 +41,10 @@ recorded timecode so far. Tell us how it works with your setup in
 
 ## Modes
 
-**Mode** sets how the record drives the deck. The deck header shows it as
-**ABS**, **REL** or **CONST**, lit while the timecode is read.
+**Mode** sets how the record drives the deck. The deck header badge is a menu
+showing **ABS**, **REL**, **CONST**, **INT** or **THRU**, lit while the
+timecode is read (or while **Thru** plays the input). Every choice except
+**Thru** is remembered.
 
 - **Absolute**: the deck plays where the needle is. Lift the needle and drop
   it further in, and the track jumps there. Starting a loop or jumping with a
@@ -54,6 +56,11 @@ recorded timecode so far. Tell us how it works with your setup in
 - **Constant**: the deck keeps playing at the record's last speed, so the
   needle can be lifted. openDJ switches to it on its own near the end of
   the record, and back to relative when the needle is dropped again.
+- **Internal**: the record drives nothing and the deck plays on its own, the
+  same as turning **Vinyl control** off.
+- **Thru**: the turntable's input plays through the deck as a normal record,
+  so you can spin a real vinyl record mid-set. It isn't remembered after a
+  restart.
 
 **Lead-in** leaves that many seconds of record before the track starts: the
 needle there holds the deck at the start of the track.

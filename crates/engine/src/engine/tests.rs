@@ -6094,3 +6094,52 @@ fn the_session_hears_the_mic_before_its_gain() {
     assert_eq!(SESSION_HEARS[2], AUXILIARY_2);
     assert!(loud[1..].iter().all(|&p| p == 0.0), "no aux: {loud:?}");
 }
+
+#[test]
+fn headphone_cue_stays_sample_aligned_with_main() {
+    let (reg, mut engine, mut input) = setup();
+    let mut track = (*tone_track(440.0, "")).clone();
+    track.info.gain_db = Some(0.0);
+    load(&mut input, 0, Arc::new(track));
+    run(&mut engine, 0.01);
+    let ch = |k: &str| reg.get("[Channel1]", k).unwrap();
+    ch("play").set(1.0);
+    ch("pfl").set(1.0);
+    ch("volume").set(1.0);
+    reg.get("[Master]", "gain").unwrap().set(1.0);
+    reg.get("[Master]", "headGain").unwrap().set(0.5);
+    reg.get("[Master]", "headMix").unwrap().set(0.0);
+    // Let gain ramps and the limiter lookahead settle.
+    let mut settle = vec![0.0f32; 2048 * 4];
+    engine.process(&mut settle, 4);
+    let mut out = vec![0.0f32; 1024 * 4];
+    engine.process(&mut out, 4);
+    // At headMix = 0 (equal constant-power blend of cue and main), the same
+    // track on both must add in phase to main * sqrt(2) * headGain with no
+    // comb-filter phase error from the limiter's lookahead.
+    let mut max_err = 0.0f32;
+    let mut main_peak = 0.0f32;
+    for f in out.as_chunks::<4>().0 {
+        main_peak = main_peak.max(f[0].abs());
+        let expected = f[0] * std::f32::consts::SQRT_2 * 0.5;
+        max_err = max_err.max((f[2] - expected).abs());
+    }
+    assert!(main_peak > 0.1, "expected audible signal, got {main_peak}");
+    assert!(
+        max_err < 1e-4,
+        "cue and main drifted out of phase in headphones (max_err={max_err})"
+    );
+    // Split cue (left = cue, right = main) must also match sample for sample.
+    reg.get("[Master]", "headSplit").unwrap().set(1.0);
+    engine.process(&mut out, 4);
+    let split_err = out
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|f| (f[2] - f[3]).abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        split_err < 1e-4,
+        "split cue left and right drifted out of phase (split_err={split_err})"
+    );
+}

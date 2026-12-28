@@ -279,6 +279,23 @@ pub(super) fn set_asio_held(held: bool) {
     ASIO_HELD.store(held, Ordering::Release);
 }
 
+/// Records a discovered device in `list`, deduplicating by name so a
+/// dedicated device (e.g. a PipeWire `Audio/Source` `Input` node) replaces a
+/// `Duplex` loopback monitor of the same description, keeping the real
+/// channel count.
+fn record_device(list: &mut Vec<(OutputDevice, bool)>, device: OutputDevice, dedicated: bool) {
+    if let Some((existing, was_dedicated)) = list.iter_mut().find(|(d, _)| d.name == device.name) {
+        if (dedicated && !*was_dedicated)
+            || (dedicated == *was_dedicated && device.channels > existing.channels)
+        {
+            *existing = device;
+            *was_dedicated = dedicated;
+        }
+    } else {
+        list.push((device, dedicated));
+    }
+}
+
 /// The devices `host` lists, named with `prefix`, each asked once for its
 /// outputs and inputs; with `kept`, the devices themselves too.
 fn found(
@@ -286,25 +303,38 @@ fn found(
     prefix: &str,
     mut kept: Option<&mut Vec<(String, cpal::Device)>>,
 ) -> Found {
-    let mut f = Found::default();
+    let mut outputs_seen: Vec<(OutputDevice, bool)> = Vec::new();
+    let mut inputs_seen: Vec<(OutputDevice, bool)> = Vec::new();
     let Ok(devices) = host.devices() else {
-        return f;
+        return Found::default();
     };
     for d in devices {
         let name = format!("{prefix}{}", device_name(&d));
+        let dir = d
+            .description()
+            .map(|desc| desc.direction())
+            .unwrap_or(cpal::DeviceDirection::Unknown);
         let outputs = max_channels(d.supported_output_configs());
         let inputs = max_channels(d.supported_input_configs());
         if let Some(channels) = outputs {
-            f.outputs.push(OutputDevice {
-                name: name.clone(),
-                channels,
-            });
+            record_device(
+                &mut outputs_seen,
+                OutputDevice {
+                    name: name.clone(),
+                    channels,
+                },
+                dir == cpal::DeviceDirection::Output,
+            );
         }
         if let Some(channels) = inputs {
-            f.inputs.push(OutputDevice {
-                name: name.clone(),
-                channels,
-            });
+            record_device(
+                &mut inputs_seen,
+                OutputDevice {
+                    name: name.clone(),
+                    channels,
+                },
+                dir == cpal::DeviceDirection::Input,
+            );
         }
         if let Some(kept) = kept.as_mut() {
             if outputs.is_some() || inputs.is_some() {
@@ -312,9 +342,10 @@ fn found(
             }
         }
     }
-    f.outputs.dedup_by(|a, b| a.name == b.name);
-    f.inputs.dedup_by(|a, b| a.name == b.name);
-    f
+    Found {
+        outputs: outputs_seen.into_iter().map(|(d, _)| d).collect(),
+        inputs: inputs_seen.into_iter().map(|(d, _)| d).collect(),
+    }
 }
 
 /// The most channels of any of a device's configs; `None` if it has none
@@ -418,5 +449,17 @@ mod tests {
         assert!(other.join().unwrap());
         drop(outer);
         assert_eq!(ASIO_DEPTH.with(Cell::get), 0);
+    }
+
+    #[test]
+    fn dedicated_input_replaces_same_named_duplex_monitor() {
+        let mut inputs = Vec::new();
+        // PipeWire Pro Audio sink monitor (4ch, Duplex) seen before another
+        // device and before the real capture source (6ch, Input).
+        record_device(&mut inputs, d("Numark Scratch Pro", 4), false);
+        record_device(&mut inputs, d("USB Mic", 2), true);
+        record_device(&mut inputs, d("Numark Scratch Pro", 6), true);
+        let list: Vec<OutputDevice> = inputs.into_iter().map(|(dev, _)| dev).collect();
+        assert_eq!(list, vec![d("Numark Scratch Pro", 6), d("USB Mic", 2)]);
     }
 }

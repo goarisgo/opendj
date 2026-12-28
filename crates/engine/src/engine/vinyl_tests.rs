@@ -294,3 +294,52 @@ fn passthrough_plays_the_input_and_drives_nothing() {
     assert_eq!(control(&reg, "vinylcontrol_status"), STATUS_OFF);
     assert_eq!(control(&reg, "play"), 0.0);
 }
+
+#[test]
+fn the_deck_says_when_it_has_a_timecode_input() {
+    let (reg, mut engine, _input, _tt) = rig();
+    assert_eq!(control(&reg, "input_configured"), 1.0);
+    drop(engine.set_vinyl_feed(0, None));
+    assert_eq!(control(&reg, "input_configured"), 0.0);
+}
+
+#[test]
+fn vinyl_pitch_updates_deck_bpm_and_speed_live() {
+    let (reg, mut engine, _input, mut tt) = rig();
+    spin(&mut engine, &mut tt, 1.5);
+    let base_bpm = engine.decks[0].track.as_ref().unwrap().bpm;
+    assert!(base_bpm > 0.0);
+    assert!((control(&reg, "speed") - 1.0).abs() < 0.01);
+    assert!((control(&reg, "bpm") - base_bpm).abs() < 1.0);
+
+    // Move the turntable pitch to +8%.
+    tt.speed = 1.08;
+    spin(&mut engine, &mut tt, 1.5);
+    assert!(
+        (control(&reg, "speed") - 1.08).abs() < 0.01,
+        "speed {}",
+        control(&reg, "speed")
+    );
+    assert!(
+        (control(&reg, "bpm") - base_bpm * 1.08).abs() < 1.0,
+        "bpm {} expected {}",
+        control(&reg, "bpm"),
+        base_bpm * 1.08
+    );
+
+    // Backspins and needle lifts hold the last steady forward tempo.
+    tt.speed = -1.0;
+    spin(&mut engine, &mut tt, 0.5);
+    assert!((control(&reg, "speed") - 1.08).abs() < 0.02);
+    assert!((control(&reg, "bpm") - base_bpm * 1.08).abs() < 1.5);
+    tt.lifted = true;
+    spin(&mut engine, &mut tt, 0.5);
+    assert!((control(&reg, "speed") - 1.08).abs() < 0.02);
+    assert!((control(&reg, "bpm") - base_bpm * 1.08).abs() < 1.5);
+
+    // Switching vinyl control off restores the internal software fader speed.
+    set(&reg, "vinylcontrol_enabled", 0.0);
+    spin(&mut engine, &mut tt, 0.1);
+    assert!((control(&reg, "speed") - 1.0).abs() < 1e-6);
+    assert!((control(&reg, "bpm") - base_bpm).abs() < 1e-4);
+}

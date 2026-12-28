@@ -684,6 +684,11 @@ pub struct Engine {
     click_buf: Vec<Vec<f32>>,
     main_buf: Vec<[f32; 2]>,
     cue_buf: Vec<[f32; 2]>,
+    /// The headphone cue waits as long as the main mix does in the limiter,
+    /// so blending Cue and PGM on the same track stays sample-aligned with no
+    /// comb-filter phasing.
+    cue_delay: Vec<[f32; 2]>,
+    cue_delay_at: usize,
     /// Each deck's and the sampler's own output for this buffer, filled
     /// only when the buffer has room for them (see [`OUTPUT_CHANNELS`]).
     tap_buf: Vec<Vec<[f32; 2]>>,
@@ -1076,6 +1081,8 @@ impl Engine {
                 click_buf: vec![vec![0.0; BLOCK]; NUM_DECKS],
                 main_buf: vec![[0.0; 2]; BLOCK],
                 cue_buf: vec![[0.0; 2]; BLOCK],
+                cue_delay: vec![[0.0; 2]; Limiter::new(sample_rate, LIMIT_CEILING).latency()],
+                cue_delay_at: 0,
                 tap_buf: vec![vec![[0.0; 2]; BLOCK]; TAP_SOURCES],
                 tap_delay: vec![
                     vec![
@@ -2388,8 +2395,9 @@ impl Engine {
         self.live_inputs();
         // Timecode is read before the decks take their controls, so the
         // record moves the deck in the buffer it was heard in.
+        let sample_rate = self.sample_rate;
         for d in &mut self.decks {
-            d.vinyl.decode(frames);
+            d.vinyl.decode(frames, sample_rate);
         }
         self.remix_decks();
         for d in &mut self.decks {
@@ -3782,6 +3790,15 @@ impl Engine {
             let rec = rec.unwrap_or(limited);
             let main = [rec[0] * bal[0], rec[1] * bal[1]];
             main_buf[f] = main;
+            // Delay the headphone cue by the limiter's lookahead so Cue and
+            // PGM stay sample-aligned when blended or split.
+            let cue = if !self.cue_delay.is_empty() {
+                let delayed = std::mem::replace(&mut self.cue_delay[self.cue_delay_at], cue);
+                self.cue_delay_at = (self.cue_delay_at + 1) % self.cue_delay.len();
+                delayed
+            } else {
+                cue
+            };
             let o = &mut out[f * channels..(f + 1) * channels];
             o[0] = main_out[0];
             if channels > 1 {

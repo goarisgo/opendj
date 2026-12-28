@@ -32,7 +32,8 @@
 //! `vinylcontrol_mode` (0 absolute, 1 relative, 2 constant),
 //! `vinylcontrol_cueing` (0 off, 1 cue point, 2 hot cue),
 //! `vinylcontrol_status` (0 off, 1 timecode read, 2 speed only or record
-//! end, 3 no signal) and `passthrough`, with `[VinylControl],gain` boosting
+//! end, 3 no signal), `input_configured` (1 while the deck has a timecode
+//! input) and `passthrough`, with `[VinylControl],gain` boosting
 //! quiet inputs.
 //!
 //! The decoder is GPL-3.0-only, which the app store permission doesn't
@@ -85,6 +86,14 @@ const MAX_PULL: f64 = 0.1;
 /// `play` follows the record.
 const MOVING: f64 = 0.05;
 const STOPPED: f64 = 0.02;
+/// Forward speed bounds within which a steady turntable pitch updates the
+/// deck's tempo readout (covers ±50% ultra-pitch and 33/45 rpm while
+/// ignoring platter stops, backspins and fast hand spins).
+const MIN_TEMPO_SPEED: f64 = 0.25;
+const MAX_TEMPO_SPEED: f64 = 2.0;
+/// Time constant in seconds for smoothing turntable wow and flutter out of
+/// the BPM and rate readouts.
+const TEMPO_SMOOTH: f64 = 0.15;
 
 /// `vinylcontrol_cueing`: a needle drop in relative mode goes nowhere,
 pub const CUEING_OFF: u8 = 0;
@@ -266,6 +275,7 @@ pub(crate) struct Vinyl {
     mode: ControlHandle,
     cueing: ControlHandle,
     status: ControlHandle,
+    configured: ControlHandle,
     passthrough: ControlHandle,
     gain: ControlHandle,
     decoder: Option<Box<Decoder>>,
@@ -285,6 +295,8 @@ pub(crate) struct Vinyl {
     at_end: bool,
     /// The record is turning: `play` is on.
     moving: bool,
+    /// Smoothed forward speed of the record, for the deck's BPM and rate.
+    tempo_speed: f64,
 }
 
 impl Vinyl {
@@ -297,6 +309,7 @@ impl Vinyl {
             mode: reg.create(g, "vinylcontrol_mode", 0.0, 0.0, 2.0, Behavior::Free),
             cueing: reg.create(g, "vinylcontrol_cueing", 0.0, 0.0, 2.0, Behavior::Free),
             status: reg.indicator(g, "vinylcontrol_status", 3.0),
+            configured: reg.indicator(g, "input_configured", 1.0),
             passthrough: reg.create(g, "passthrough", 0.0, 0.0, 1.0, Behavior::Toggle),
             gain: reg.create("[VinylControl]", "gain", 1.0, 1.0, 32.0, Behavior::Linear),
             decoder: None,
@@ -309,6 +322,7 @@ impl Vinyl {
             constant: 0.0,
             at_end: false,
             moving: false,
+            tempo_speed: 1.0,
         }
     }
 
@@ -316,6 +330,7 @@ impl Vinyl {
     /// to be dropped off the audio thread.
     pub(crate) fn set_feed(&mut self, feed: Option<InputFeed>) -> Option<InputFeed> {
         self.queue = Queue::default();
+        self.configured.set(if feed.is_some() { 1.0 } else { 0.0 });
         std::mem::replace(&mut self.feed, feed)
     }
 
@@ -328,6 +343,7 @@ impl Vinyl {
         lead_in: f64,
     ) -> Option<Box<Decoder>> {
         self.last = None;
+        self.tempo_speed = 1.0;
         self.lead_in = lead_in.max(0.0);
         std::mem::replace(&mut self.decoder, decoder)
     }
@@ -347,12 +363,45 @@ impl Vinyl {
         (self.passthrough.get_bool() && self.feed.is_some()).then_some(&self.pass[..])
     }
 
+    /// The record's tempo speed for the deck's BPM, rate, key and tempo-synced
+    /// effects while vinyl control drives the deck. Holds the last steady
+    /// forward pitch across scratches, backspins and needle lifts.
+    pub(crate) fn speed(&self) -> Option<f64> {
+        if !self.active() {
+            return None;
+        }
+        if self.mode() == MODE_CONSTANT
+            && self.last_mode == MODE_CONSTANT
+            && (MIN_TEMPO_SPEED..=MAX_TEMPO_SPEED).contains(&self.constant)
+        {
+            return Some(self.constant);
+        }
+        Some(self.tempo_speed)
+    }
+
+    fn update_tempo(&mut self, dt: f64) {
+        if dt <= 0.0 {
+            return;
+        }
+        let Some(decoder) = &self.decoder else {
+            return;
+        };
+        let pitch = decoder.pitch();
+        if decoder.level_db() >= LIFT_DB
+            && !decoder.scratching()
+            && (MIN_TEMPO_SPEED..=MAX_TEMPO_SPEED).contains(&pitch)
+        {
+            let alpha = (dt / TEMPO_SMOOTH).min(1.0);
+            self.tempo_speed += (pitch - self.tempo_speed) * alpha;
+        }
+    }
+
     /// Hands the decoder everything the input sent since the last buffer of
     /// `frames`. Reading it all keeps the delay to the input's own callback:
     /// the decoder needs every sample, not a buffer's worth. Passing the
     /// input through, a buffer's worth is read instead, kept as short as
     /// the other inputs keep theirs, and heard.
-    pub(crate) fn decode(&mut self, frames: usize) {
+    pub(crate) fn decode(&mut self, frames: usize, sample_rate: f64) {
         let Some(feed) = &mut self.feed else {
             return;
         };
@@ -369,11 +418,15 @@ impl Vinyl {
                     decoder.submit_frame(l, r);
                 }
             }
+            if n > 0 && sample_rate > 0.0 {
+                self.update_tempo(n as f64 / sample_rate);
+            }
             self.publish();
             return;
         }
         self.queue = Queue::default();
         let n = feed.rx.slots() & !1;
+        let mut read = 0;
         if let Ok(chunk) = feed.rx.read_chunk(n) {
             let (a, b) = chunk.as_slices();
             let heard = a.as_chunks::<2>().0.iter().chain(b.as_chunks::<2>().0);
@@ -387,8 +440,12 @@ impl Vinyl {
                 }
             }
             chunk.commit_all();
+            read = n / 2;
         }
         feed.queued.store(0, Ordering::Relaxed);
+        if read > 0 && sample_rate > 0.0 {
+            self.update_tempo(read as f64 / sample_rate);
+        }
         self.publish();
     }
 
