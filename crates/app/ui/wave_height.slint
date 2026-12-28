@@ -226,8 +226,8 @@ component WaveRow inherits HorizontalLayout {
 }
 
 // The waveforms button's drop-down: the height and zoom as sliders, then
-// how the waveforms look, each a title with its choices side by side, and
-// phrases, lyrics and Follow EQ as switches. No lists to open: every choice is one click. Dragging the height slider resizes the waveforms
+// how the waveforms look, each a title with its choices side by side,
+// phrases (Off, Flags or Boxes), and lyrics and Follow EQ as switches. No lists to open: every choice is one click. Dragging the height slider resizes the waveforms
 // as it moves and settles on the nearest of the ten steps when let go;
 // arrow keys move a step. `fits` is the highest step the window has room for now; a
 // higher one can still be chosen and shows once there is room.
@@ -293,7 +293,7 @@ export component WaveHeightList inherits VerticalLayout {
     WaveRow {
         title: @tr("STYLE");
         WaveSegments {
-            choices: ["RGB", @tr("3-Band"), "Stems", @tr("Mono")];
+            choices: ["RGB", @tr("3-Band"), "Stems", @tr("Mono"), @tr("Phrases")];
             chosen: WaveLook.color;
             picked(i) => {
                 WaveLook.pick-color(i);
@@ -376,17 +376,35 @@ export component WaveHeightList inherits VerticalLayout {
             }
         }
     }
-    // Phrases (the bar on the overviews and the flags on the large
-    // waveforms, together) and the track's timed lyrics along the bottom
-    // of the large waveforms, each an on/off switch, side by side.
+    // Phrases: Off, Flags (overview bar + scrolling start flags), or Boxes
+    // (full-height tinted section backgrounds + sticky labels + active border).
     WaveRow {
         title: @tr("PHRASES");
+        WaveSegments {
+            choices: [@tr("Off"), @tr("Flags"), @tr("Boxes")];
+            chosen: WaveLook.phrases == 0 ? 0 : WaveLook.phrase-boxes ? 2 : 1;
+            picked(i) => {
+                if i == 0 {
+                    WaveLook.pick-phrases(0);
+                } else {
+                    if WaveLook.phrases == 0 {
+                        WaveLook.pick-phrases(3);
+                    }
+                    WaveLook.pick-phrase-boxes(i == 2);
+                }
+                root.picked();
+            }
+        }
+    }
+    // Follow EQ and timed lyrics along the bottom of the large waveforms.
+    WaveRow {
+        title: "EQ";
         VerticalLayout {
             alignment: center;
             Switch {
-                on: WaveLook.phrases > 0;
+                on: WaveLook.follows-eq;
                 toggled(on) => {
-                    WaveLook.pick-phrases(on ? 3 : 0);
+                    WaveLook.pick-follows-eq(on);
                     root.picked();
                 }
             }
@@ -403,21 +421,6 @@ export component WaveHeightList inherits VerticalLayout {
                 }
             }
         }
-    }
-    // Follow EQ: the large waveforms lose what the EQ knobs turn down.
-    WaveRow {
-        title: "EQ";
-        VerticalLayout {
-            alignment: center;
-            Switch {
-                on: WaveLook.follows-eq;
-                toggled(on) => {
-                    WaveLook.pick-follows-eq(on);
-                    root.picked();
-                }
-            }
-        }
-        Rectangle { horizontal-stretch: 1; }
     }
 }
 

@@ -529,6 +529,14 @@ impl Prefs {
                     app.global::<crate::PhraseBars>().set_label(i as i32);
                 }
             }
+            crate::wave_look::PHRASE_BOXES_KEY => {
+                if let Some(app) = self.app.upgrade() {
+                    app.global::<crate::WaveLook>()
+                        .invoke_pick_phrase_boxes(index == 1);
+                } else {
+                    crate::wave_look::choose_phrase_boxes(index == 1);
+                }
+            }
             crate::wave_look::COLOR_KEY
             | crate::wave_look::HALF_KEY
             | crate::wave_look::NEEDLE_KEY => {

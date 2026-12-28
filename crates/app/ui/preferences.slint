@@ -243,7 +243,7 @@ export component Button inherits Rectangle {
 
 // A drawing of one choice of a shape: "pics:xfader" (Smooth, Linear,
 // Scratch: how the two sides fade across), "pics:wave" (RGB, 3-Band,
-// Stems, Mono) or "pics:cue" (Hold to preview, Set and return).
+// Stems, Mono, Phrases) or "pics:cue" (Hold to preview, Set and return).
 component ChoicePicture inherits Rectangle {
     in property <string> pic;
     in property <int> index;
@@ -325,6 +325,18 @@ component ChoicePicture inherits Rectangle {
         height: parent.height;
         source: Icons.wave-low;
         colorize: Theme.accent;
+    }
+    if pic == "pics:wave" && index == 4: Rectangle {
+        x: 0px; width: 14px; height: parent.height; clip: true;
+        Image { x: 0px; width: 44px; height: parent.height; source: Icons.wave-low; colorize: Theme.c-64d2ff; }
+    }
+    if pic == "pics:wave" && index == 4: Rectangle {
+        x: 15px; width: 14px; height: parent.height; clip: true;
+        Image { x: -15px; width: 44px; height: parent.height; source: Icons.wave-low; colorize: Theme.c-30d158; }
+    }
+    if pic == "pics:wave" && index == 4: Rectangle {
+        x: 30px; width: 14px; height: parent.height; clip: true;
+        Image { x: -30px; width: 44px; height: parent.height; source: Icons.wave-low; colorize: Theme.c-ff375f; }
     }
     // Track color: two list rows, the first in the track's color as a
     // dot, a strip down its left or a tint, or none.
@@ -413,7 +425,7 @@ component ChoiceTiles inherits Rectangle {
         padding: 2px;
         spacing: 2px;
         for c[i] in choices: Rectangle {
-            width: 100px;
+            width: root.choices.length > 4 ? 84px : 100px;
             height: 60px;
             border-radius: Theme.corner(6px);
             background: i == root.chosen ? Theme.segment-pick : tta.has-hover ? Theme.n-ffffff10 : transparent;

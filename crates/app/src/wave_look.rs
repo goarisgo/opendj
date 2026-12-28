@@ -59,12 +59,24 @@ pub const PHRASE_LABELS: [&str; 4] = [
 ];
 /// Settings' Phrases switch: on shows the phrase bar and the flags.
 pub const PHRASES_ON_KEY: &str = "phrases";
+/// Whether phrases render as full-height tinted section boxes (`true`) or
+/// start flags / overview bottom bar (`false`). Orthogonal to
+/// `phrases_visible` and `phrase_flags_visible`.
+pub const PHRASE_BOXES_KEY: &str = "phrase_boxes";
+pub const PHRASE_STYLE_LABELS: [&str; 2] = [tr_static!("Flags"), tr_static!("Boxes")];
 
 /// The color schemes, in the drop-down's order.
-pub const COLOR_LABELS: [&str; 4] = ["RGB", "3-Band", "Stems", "Mono"];
+pub const COLOR_LABELS: [&str; 5] = [
+    "RGB",
+    tr_static!("3-Band"),
+    "Stems",
+    tr_static!("Mono"),
+    tr_static!("Phrases"),
+];
 /// What each scheme is saved as: Stems kept the 3 it had beside the Blue
-/// scheme (2), which is gone; a saved Blue comes back as RGB.
-const COLOR_SAVED: [u32; 4] = [0, 1, 3, 4];
+/// scheme (2), which is gone; a saved Blue comes back as RGB. Phrases saves
+/// as 5 (shader style `6u`, because `5u` is `Style::Tone`).
+const COLOR_SAVED: [u32; 5] = [0, 1, 3, 4, 5];
 /// Mono's tint: 0 the accent (at first), 1 white, 2 one of the accent
 /// swatches, [`MONO_SWATCH_KEY`].
 pub const MONO_TINT_KEY: &str = "waveform_mono_tint";
@@ -94,6 +106,7 @@ static EQ: AtomicU32 = AtomicU32::new(0);
 static VOCALS: AtomicU32 = AtomicU32::new(VOCALS_LYRICS);
 static MONO_TINT: AtomicU32 = AtomicU32::new(0);
 static MONO_SWATCH: AtomicU32 = AtomicU32::new(0);
+static PHRASE_BOXES: AtomicU32 = AtomicU32::new(0);
 /// The skin's waveform colours (`[waveform]` in its scheme), low, mid and
 /// high as `0xRRGGBB`, or [`NO_COLOUR`] where it sets none.
 static SKIN_WAVE: [AtomicU32; 3] = [
@@ -133,6 +146,10 @@ pub fn load() {
     );
     GAIN.store(settings::flag(GAIN_KEY, true) as u32, Ordering::Relaxed);
     EQ.store(settings::flag(EQ_KEY, false) as u32, Ordering::Relaxed);
+    PHRASE_BOXES.store(
+        settings::flag(PHRASE_BOXES_KEY, false) as u32,
+        Ordering::Relaxed,
+    );
     VOCALS.store(saved_vocals(), Ordering::Relaxed);
     crate::browser::set_wave_lyrics(vocals() == VOCALS_LYRICS as usize);
     VERSION.fetch_add(1, Ordering::Relaxed);
@@ -173,10 +190,31 @@ fn color_from_saved(saved: u32) -> usize {
     COLOR_SAVED.iter().position(|&v| v == saved).unwrap_or(0)
 }
 
+/// Whether picking style `index` auto-enables Boxes (only the first time
+/// Phrases style is picked before the DJ has set `phrase_boxes`).
+fn auto_boxes(index: usize, already_chosen: bool) -> bool {
+    index == 4 && !already_chosen
+}
+
 pub fn choose_color(index: usize) {
     let i = index.min(COLOR_LABELS.len() - 1);
     COLOR.store(i as u32, Ordering::Relaxed);
     settings::set(COLOR_KEY, serde_json::json!(COLOR_SAVED[i]));
+    if auto_boxes(i, settings::load().get(PHRASE_BOXES_KEY).is_some()) {
+        choose_phrase_boxes(true);
+    }
+    VERSION.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Whether phrases render as full-height tinted section boxes.
+pub fn phrase_boxes() -> bool {
+    PHRASE_BOXES.load(Ordering::Relaxed) == 1
+}
+
+/// Switches full-height tinted phrase section boxes, and saves it.
+pub fn choose_phrase_boxes(on: bool) {
+    PHRASE_BOXES.store(on as u32, Ordering::Relaxed);
+    settings::set(PHRASE_BOXES_KEY, serde_json::json!(on));
     VERSION.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -457,6 +495,8 @@ pub fn install(app: &crate::AppWindow) {
     ui.on_pick_vocals(move |i| a(&|| choose_vocals(i.max(0) as usize)));
     let a = after.clone();
     ui.on_pick_follows_eq(move |on| a(&|| choose_follows_eq(on)));
+    let a = after.clone();
+    ui.on_pick_phrase_boxes(move |on| a(&|| choose_phrase_boxes(on)));
     // Phrases: the overviews' bar and the large waveforms' flags.
     let phrases = app.global::<crate::PhraseView>();
     phrases.set_visible(settings::flag(PHRASE_BAR_KEY, true));
@@ -489,6 +529,7 @@ fn show(ui: &crate::WaveLook) {
     ui.set_needle(needle());
     ui.set_vocals(vocals() as i32);
     ui.set_follows_eq(follows_eq());
+    ui.set_phrase_boxes(phrase_boxes());
     ui.set_mono_tint(MONO_TINT.load(Ordering::Relaxed) as i32);
     ui.set_mono_swatch(MONO_SWATCH.load(Ordering::Relaxed) as i32);
     ui.set_skin_colors(slint::ModelRc::new(slint::VecModel::from(skin_swatches())));
@@ -511,6 +552,7 @@ pub fn style() -> Style {
         1 => Style::Bands,
         2 => Style::Stems,
         3 => Style::Tone,
+        4 => Style::Phrases,
         _ => Style::Rgb,
     }
 }
@@ -598,10 +640,22 @@ mod tests {
         assert_eq!(color_from_saved(2), 0);
         assert_eq!(color_from_saved(3), 2);
         assert_eq!(color_from_saved(4), 3);
+        assert_eq!(color_from_saved(5), 4);
         assert_eq!(color_from_saved(9), 0);
         COLOR.store(2, Ordering::Relaxed);
         assert_eq!(style(), Style::Stems);
+        COLOR.store(4, Ordering::Relaxed);
+        assert_eq!(style(), Style::Phrases);
+        assert_eq!(palette(), Palette::default());
         COLOR.store(0, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn phrases_style_auto_enables_boxes_only_once() {
+        assert!(auto_boxes(4, false));
+        assert!(!auto_boxes(4, true));
+        assert!(!auto_boxes(0, false));
+        assert!(!auto_boxes(3, false));
     }
 
     #[test]

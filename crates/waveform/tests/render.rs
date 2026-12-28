@@ -2594,3 +2594,262 @@ fn follows_the_eq() {
         "the overview keeps the whole track"
     );
 }
+
+#[test]
+fn phrases_style_colors_sections_and_falls_back_to_rgb() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let renderer = WaveformRenderer::new(&device, &queue);
+    let base: Vec<[u8; 8]> = (0..12_000)
+        .map(|_| [200, 120, 40, 220, 180, 100, 30, 190])
+        .collect();
+    let track = Arc::new(GpuTrack::new(
+        &device,
+        &queue,
+        &renderer,
+        1,
+        &levels(base),
+        1000.0,
+    ));
+    let (w, h) = (384u32, 80u32);
+    let phrases = vec![
+        (0.0, PhraseKind::Intro),
+        (4.0, PhraseKind::Drop),
+        (8.0, PhraseKind::Chorus),
+    ];
+    let draw = |style: Style, phrases: Vec<(f64, PhraseKind)>| {
+        let mut view = WaveformView::new(&device, Mode::Overview, w, h);
+        view.set_style(style);
+        view.set_phrase_marks(false);
+        view.set_track(&device, &renderer, Some(&track));
+        let frame = Frame {
+            play_seconds: 5.0,
+            visible_seconds: 12.0,
+            duration: 12.0,
+            first_bar_beat: 0.0,
+            grid: [None; opendj_waveform::GRID_SECTIONS],
+            cue: None,
+            loop_range: None,
+            loop_marking: None,
+            hotcues: [None; 16],
+            memory: Vec::new(),
+            slip: None,
+            gain: 1.0,
+            phrases,
+            tempos: Vec::new(),
+            keys: Vec::new(),
+        };
+        view.render(&device, &queue, &renderer, Some(&frame), 1.0);
+        read_back(&device, &queue, &view)
+    };
+    let px = draw(Style::Phrases, phrases);
+    let sample = |img: &[u8], x: u32, y: u32| -> [u8; 3] {
+        let i = ((y * w + x) * 4) as usize;
+        [img[i], img[i + 1], img[i + 2]]
+    };
+    // Centerline of each third (skipping playhead at 5.0 s / x = 160).
+    let intro = sample(&px, 64, h / 2);
+    let drop = sample(&px, 200, h / 2);
+    let chorus = sample(&px, 320, h / 2);
+    assert!(intro[2] > intro[0], "intro blue-leaning: {intro:?}");
+    assert!(drop[0] > drop[1], "drop red-leaning: {drop:?}");
+    assert!(chorus[1] > chorus[0], "chorus green-leaning: {chorus:?}");
+
+    // Without phrases, Style::Phrases falls back to Style::Rgb.
+    let no_phrases = draw(Style::Phrases, Vec::new());
+    let rgb = draw(Style::Rgb, Vec::new());
+    assert_eq!(no_phrases, rgb);
+}
+
+#[test]
+fn phrase_boxes_tint_full_height_and_outline_the_active_section() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let renderer = WaveformRenderer::new(&device, &queue);
+    // Quiet waveform so the top edge is clear background.
+    let base: Vec<[u8; 8]> = (0..12_000)
+        .map(|_| [20, 20, 20, 25, 10, 10, 10, 15])
+        .collect();
+    let track = Arc::new(GpuTrack::new(
+        &device,
+        &queue,
+        &renderer,
+        1,
+        &levels(base),
+        1000.0,
+    ));
+    let (w, h) = (384u32, 96u32);
+    let mut view = WaveformView::new(&device, Mode::Scrolling, w, h);
+    view.set_style(Style::Phrases);
+    view.set_phrase_marks(false);
+    view.set_phrase_boxes(true);
+    view.set_track(&device, &renderer, Some(&track));
+    let frame = Frame {
+        play_seconds: 5.5,
+        visible_seconds: 12.0,
+        duration: 12.0,
+        first_bar_beat: 0.0,
+        grid: [None; opendj_waveform::GRID_SECTIONS],
+        cue: None,
+        loop_range: None,
+        loop_marking: None,
+        hotcues: [None; 16],
+        memory: Vec::new(),
+        slip: None,
+        gain: 1.0,
+        phrases: vec![
+            (0.0, PhraseKind::Intro),
+            (4.0, PhraseKind::Drop),
+            (8.0, PhraseKind::Chorus),
+        ],
+        tempos: Vec::new(),
+        keys: Vec::new(),
+    };
+    view.render(&device, &queue, &renderer, Some(&frame), 1.0);
+    let px = read_back(&device, &queue, &view);
+    let sample = |x: u32, y: u32| -> [u8; 3] {
+        let i = ((y * w + x) * 4) as usize;
+        [px[i], px[i + 1], px[i + 2]]
+    };
+    // Center needle is at play_seconds = 5.5 (x = 192) -> 4.0 s is at x = 144, 8.0 s is at x = 272.
+    let bg_drop = sample(220, 6);
+    assert!(
+        bg_drop.iter().any(|&v| v > 15),
+        "expected tinted background in drop box: {bg_drop:?}"
+    );
+    let active_top = sample(220, 0);
+    let inactive_top = sample(80, 0);
+    let lum = |c: [u8; 3]| c[0] as u32 + c[1] as u32 + c[2] as u32;
+    assert!(
+        lum(active_top) > lum(inactive_top) + 120,
+        "active border should be brighter than inactive: active={active_top:?} inactive={inactive_top:?}"
+    );
+}
+
+#[test]
+fn hiding_phrase_marks_keeps_phrases_style_colors_without_the_bar() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let renderer = WaveformRenderer::new(&device, &queue);
+    let base: Vec<[u8; 8]> = (0..12_000)
+        .map(|_| [200, 120, 40, 220, 180, 100, 30, 190])
+        .collect();
+    let track = Arc::new(GpuTrack::new(
+        &device,
+        &queue,
+        &renderer,
+        1,
+        &levels(base),
+        1000.0,
+    ));
+    let (w, h) = (384u32, 60u32);
+    let draw = |marks: bool| {
+        let mut view = WaveformView::new(&device, Mode::Overview, w, h);
+        view.set_style(Style::Phrases);
+        view.set_phrase_marks(marks);
+        view.set_track(&device, &renderer, Some(&track));
+        let frame = Frame {
+            play_seconds: 1.0,
+            visible_seconds: 12.0,
+            duration: 12.0,
+            first_bar_beat: 0.0,
+            grid: [None; opendj_waveform::GRID_SECTIONS],
+            cue: None,
+            loop_range: None,
+            loop_marking: None,
+            hotcues: [None; 16],
+            memory: Vec::new(),
+            slip: None,
+            gain: 1.0,
+            phrases: vec![(0.0, PhraseKind::Intro), (6.0, PhraseKind::Drop)],
+            tempos: Vec::new(),
+            keys: Vec::new(),
+        };
+        view.render(&device, &queue, &renderer, Some(&frame), 1.0);
+        read_back(&device, &queue, &view)
+    };
+    let sample = |img: &[u8], x: u32, y: u32| -> [u8; 3] {
+        let i = ((y * w + x) * 4) as usize;
+        [img[i], img[i + 1], img[i + 2]]
+    };
+    let with_bar = draw(true);
+    let no_bar = draw(false);
+    // Waveform body stays coloured differently between Intro and Drop.
+    assert_ne!(sample(&no_bar, 96, h / 2), sample(&no_bar, 288, h / 2));
+    // Bottom-most row has the bright phrase bar when marks are on, dark when off.
+    let bar_lum: u32 = sample(&with_bar, 288, h - 1)
+        .iter()
+        .map(|&v| v as u32)
+        .sum();
+    let no_bar_lum: u32 = sample(&no_bar, 288, h - 1).iter().map(|&v| v as u32).sum();
+    assert!(
+        bar_lum > no_bar_lum + 120,
+        "bar={bar_lum} no_bar={no_bar_lum}"
+    );
+}
+
+#[test]
+fn phrase_boxes_handle_max_phrases_without_oob() {
+    let Some((device, queue)) = gpu() else {
+        return;
+    };
+    let renderer = WaveformRenderer::new(&device, &queue);
+    let base: Vec<[u8; 8]> = (0..32_000)
+        .map(|_| [20, 20, 20, 25, 10, 10, 10, 15])
+        .collect();
+    let track = Arc::new(GpuTrack::new(
+        &device,
+        &queue,
+        &renderer,
+        1,
+        &levels(base),
+        1000.0,
+    ));
+    let (w, h) = (384u32, 96u32);
+    let mut view = WaveformView::new(&device, Mode::Scrolling, w, h);
+    view.set_style(Style::Phrases);
+    view.set_phrase_marks(false);
+    view.set_phrase_boxes(true);
+    view.set_track(&device, &renderer, Some(&track));
+    let kinds = [
+        PhraseKind::Intro,
+        PhraseKind::Verse,
+        PhraseKind::Build,
+        PhraseKind::Chorus,
+        PhraseKind::Drop,
+        PhraseKind::Breakdown,
+        PhraseKind::Outro,
+    ];
+    let phrases: Vec<(f64, PhraseKind)> = (0..opendj_waveform::MAX_PHRASES)
+        .map(|i| (i as f64, kinds[i % kinds.len()]))
+        .collect();
+    let frame = Frame {
+        play_seconds: 31.5,
+        visible_seconds: 4.0,
+        duration: 32.0,
+        first_bar_beat: 0.0,
+        grid: [None; opendj_waveform::GRID_SECTIONS],
+        cue: None,
+        loop_range: None,
+        loop_marking: None,
+        hotcues: [None; 16],
+        memory: Vec::new(),
+        slip: None,
+        gain: 1.0,
+        phrases,
+        tempos: Vec::new(),
+        keys: Vec::new(),
+    };
+    view.render(&device, &queue, &renderer, Some(&frame), 1.0);
+    let px = read_back(&device, &queue, &view);
+    // Active last phrase (index 31, Chorus) should tint and outline cleanly.
+    let i = ((192) * 4) as usize;
+    let top_lum = px[i] as u32 + px[i + 1] as u32 + px[i + 2] as u32;
+    assert!(
+        top_lum > 100,
+        "last phrase active border missing: {top_lum}"
+    );
+}

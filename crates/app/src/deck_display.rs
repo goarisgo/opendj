@@ -581,6 +581,8 @@ impl Gpu {
             keys: Vec::new(),
         };
         self.scrolling[d].set_lanes(w.lanes);
+        self.scrolling[d].set_phrase_marks(flags);
+        self.scrolling[d].set_phrase_boxes(false);
         self.scrolling[d].set_track(&self.device, &self.renderer, Some(&gpu));
         self.scrolling[d].encode_render(
             &self.device,
@@ -673,6 +675,8 @@ impl Gpu {
             app.global::<PhraseView>().get_visible() && app.get_layout() != PLAYER_LAYOUT;
         // Phrase flags on the scrolling waveforms, live decks' included.
         let show_flags = app.global::<PhraseView>().get_waveform_visible();
+        let phrases_style = wave_look::style() == opendj_waveform::Style::Phrases;
+        let boxes = wave_look::phrase_boxes();
         let player = app.get_layout() == PLAYER_LAYOUT;
         let two_deck = app.get_layout() == 0;
         let overview_background = if app.get_layout() == PLAYER_LAYOUT {
@@ -814,8 +818,8 @@ impl Gpu {
             self.moving |= track.is_some() && speed != 0.0;
             // A slip's silent playhead runs on even while the deck is paused.
             self.moving |= track.is_some() && decks.0[d].slip_position.get() >= 0.0;
-            let phrases = match track {
-                Some(t) if show_phrases || show_flags => self.phrases(d, t),
+            let all_phrases = match track {
+                Some(t) if show_phrases || show_flags || phrases_style => self.phrases(d, t),
                 _ => Vec::new(),
             };
             // The phase meter: this deck against the leading deck.
@@ -835,21 +839,38 @@ impl Gpu {
                     }),
                 _ => PhaseMeter::None,
             };
-            self.beat_count(app, d, track, play_seconds, speed != 0.0, &phrases, phase);
-            let flags = if show_flags {
-                phrases.clone()
+            let shown_phrases: &[(f64, PhraseKind)] = &all_phrases;
+            self.beat_count(
+                app,
+                d,
+                track,
+                play_seconds,
+                speed != 0.0,
+                shown_phrases,
+                phase,
+            );
+            let flags = if show_flags || phrases_style {
+                all_phrases.clone()
             } else {
                 Vec::new()
             };
-            let phrases = if show_phrases { phrases } else { Vec::new() };
+            let bar_phrases = if show_phrases {
+                all_phrases.as_slice()
+            } else {
+                &[]
+            };
             // 2-Deck draws its overviews' phrases as a labelled bar under
             // them, not in the waveform.
             let phrase_bar = two_deck && d < 2;
             if phrase_bar {
-                self.phrase_bar(app, d, track, play_seconds, &phrases);
+                self.phrase_bar(app, d, track, play_seconds, bar_phrases);
             }
-            let phrases = if phrase_bar { Vec::new() } else { phrases };
-            let frame = track.map(|t| decks.frame(d, t, play_seconds, phrases, zoom));
+            let overview_phrases = if show_phrases || (phrases_style && !player) {
+                all_phrases
+            } else {
+                Vec::new()
+            };
+            let frame = track.map(|t| decks.frame(d, t, play_seconds, Vec::new(), zoom));
             // The jog marker turns with the same smoothed clock as the
             // waveform, set here as each frame is drawn rather than on the UI
             // timer, whose ticks beat against the display. A 33 rpm record
@@ -1002,16 +1023,17 @@ impl Gpu {
             });
             // Size follows gain sizes the large waveform only: the overview
             // keeps its height.
-            let overview_frame = frame.as_ref().map(|f| Frame {
+            let overview_frame = frame.map(|f| Frame {
                 gain: 1.0,
                 // Not on the Player's scrubber, nor while editing.
                 tempos: if grid_edit || player {
                     Vec::new()
                 } else {
-                    tempo_labels_near(&tempos, f, f64::INFINITY, false)
+                    tempo_labels_near(&tempos, &f, f64::INFINITY, false)
                 },
                 keys,
-                ..f.clone()
+                phrases: overview_phrases,
+                ..f
             });
             // The decoded audio, for the real wave up close.
             let audio = track.and_then(|t| t.audio.as_ref());
@@ -1022,6 +1044,10 @@ impl Gpu {
             };
             self.samples[d] = samples.clone();
             self.scrolling[d].set_samples(samples.map(|s| s as Arc<dyn opendj_waveform::Samples>));
+            self.scrolling[d].set_phrase_marks(show_flags);
+            self.scrolling[d].set_phrase_boxes(show_flags && boxes);
+            self.overview[d].set_phrase_marks(show_phrases && !phrase_bar);
+            self.overview[d].set_phrase_boxes(show_phrases && boxes);
             for (view, frame, scale) in [
                 (&mut self.scrolling[d], scrolling_frame.as_ref(), wave_scale),
                 (&mut self.overview[d], overview_frame.as_ref(), scale),
@@ -1131,7 +1157,7 @@ impl Gpu {
         d: usize,
         track: Option<&Arc<Track>>,
         seconds: f64,
-        phrases: &Phrases,
+        phrases: &[(f64, PhraseKind)],
     ) {
         let blocks: Vec<PhraseBlock> = track
             .map(|t| {
@@ -1170,7 +1196,7 @@ impl Gpu {
         track: Option<&Arc<Track>>,
         seconds: f64,
         playing: bool,
-        drawn: &Phrases,
+        drawn: &[(f64, PhraseKind)],
         phase: PhaseMeter,
     ) {
         let global = app.global::<BeatCounter>();
@@ -1178,14 +1204,16 @@ impl Gpu {
         let count = match track {
             Some(t) if mode != beat_counter::MODE_OFF => {
                 // The overview's phrases, found even while it hides them.
-                let phrases = if mode != beat_counter::MODE_PHRASES {
-                    Vec::new()
+                let fetched;
+                let phrases: &[(f64, PhraseKind)] = if mode != beat_counter::MODE_PHRASES {
+                    &[]
                 } else if drawn.is_empty() {
-                    self.phrases(d, t)
+                    fetched = self.phrases(d, t);
+                    &fetched
                 } else {
-                    drawn.clone()
+                    drawn
                 };
-                beat_counter::count(t, seconds, &phrases)
+                beat_counter::count(t, seconds, phrases)
             }
             _ => None,
         };

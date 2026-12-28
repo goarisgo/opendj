@@ -722,7 +722,7 @@ impl Prefs {
                 if shows(0) {
                     items.extend([
                         PrefItem {
-                            choices: strings(&wl::COLOR_LABELS),
+                            choices: choices(&wl::COLOR_LABELS),
                             chosen: wl::color() as i32,
                             action: "pics:wave".into(),
                             ..item(
@@ -812,13 +812,25 @@ impl Prefs {
                         wl::PHRASES_ON_KEY,
                         &tr!("Phrases"),
                         &tr!(
-                            "Shows the phrases (intro, build, drop and so on) as a bar under \
-                         each overview and as flags on the large waveforms. The same \
+                            "Shows the phrases (intro, build, drop and so on) on each overview \
+                         and large waveform, as flags or full-height tinted boxes. The same \
                          switch as PHRASES in the waveform menu."
                         ),
                         on,
                     ));
                     if on {
+                        items.push(PrefItem {
+                            choices: choices(&wl::PHRASE_STYLE_LABELS),
+                            chosen: wl::phrase_boxes() as i32,
+                            ..item(
+                                wl::PHRASE_BOXES_KEY,
+                                SEGMENTED,
+                                &tr!("Phrase display"),
+                                &tr!("Flags marks each phrase start on the large waveforms with a line \
+                                 and a label. Boxes tints each section's full height and outlines \
+                                 the playing section."),
+                            )
+                        });
                         items.push(PrefItem {
                             choices: choices(&wl::PHRASE_LABELS),
                             chosen: wl::phrase_label() as i32,
@@ -827,8 +839,8 @@ impl Prefs {
                                 SEGMENTED,
                                 &tr!("Phrase labels"),
                                 &tr!("What each block of the 2-Deck phrase bar says: its type, \
-                                 its length in bars, or both. The flags on the large \
-                                 waveforms always name the next phrase."),
+                                 its length in bars, or both. The large waveforms' flags and \
+                                 box headers always name the section."),
                             )
                         });
                     }

@@ -4,7 +4,7 @@ export global WaveLook {
     // Bumped by View › Waveform Look…: the top bar's waveform icon opens
     // its panel.
     in-out property <int> open-requests;
-    // 0 RGB, 1 3-Band, 2 Stems, 3 Mono.
+    // 0 RGB, 1 3-Band, 2 Stems, 3 Mono, 4 Phrases.
     in property <int> color;
     // Mono's tint: 0 Accent, 1 White, 2 Custom (one of the accent swatches,
     // mono-swatch).
@@ -29,6 +29,8 @@ export global WaveLook {
     in property <int> vocals: 2;
     // Phrases: 0 Off, 1 Overview, 2 Waveform (the large ones), 3 Both.
     in property <int> phrases: 3;
+    // Full-height tinted phrase section boxes with active border.
+    in property <bool> phrase-boxes;
     // Follow EQ: each deck's EQ knobs and kills shape its large waveform,
     // over a faint outline of the track as analysed.
     in property <bool> follows-eq;
@@ -42,5 +44,6 @@ export global WaveLook {
     callback pick-mono-tint(index: int);
     callback pick-mono-swatch(index: int);
     callback pick-phrases(index: int);
+    callback pick-phrase-boxes(on: bool);
     callback pick-follows-eq(on: bool);
 }

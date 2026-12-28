@@ -19,7 +19,7 @@ struct Params {
     loop_end_bin: f32,        // < loop_start = no loop
     gain: f32,
     num_levels: u32,
-    style: u32,               // 0 = RGB (colour by frequency), 1 = stacked bands, 2 = mono (player scrubber), 3 = blue
+    style: u32,               // 0 = RGB, 1 = stacked bands, 2 = mono (player scrubber), 3 = blue, 4 = stems, 5 = mono tone, 6 = phrases
     scale: f32,               // physical pixels per logical pixel
     spread: f32,              // how far the text atlas's distance field reaches, in atlas pixels
     low_color: vec4<f32>,
@@ -80,6 +80,7 @@ struct Params {
     memory: array<vec4<f32>, 16>,      // memory cues: x where, y a saved loop's end (< x = none), z colour 0xRRGGBB
     memory_count: vec4<u32>,           // x: how many
     eq: vec4<f32>,                     // xyz: the low, mid and high EQ gains (0 killed, 1 flat, up to 4); w: 1 to follow them
+    phrase_opts: vec4<u32>,            // x: 1 = phrase bar/flags; y: 1 = full-height section boxes
 };
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -959,6 +960,59 @@ fn phrase_color(kind: u32) -> vec3<f32> {
     return PHRASE_COLORS[min(kind, 6u)];
 }
 
+// Phrase colour lifted to at least 0.68 brightness so dark hues (Intro and
+// Outro, #245A78) stay legible as waveform bodies and active box borders.
+fn phrase_body_color(kind: u32) -> vec3<f32> {
+    let c = phrase_color(kind);
+    let v = max(vmax(c), 0.01);
+    return c * (max(v, 0.68) / v);
+}
+
+// End bin of phrase `i` (branched so `i + 1 == MAX_PHRASES` never reads past
+// `p.phrase_start`'s 8 `vec4`s under WGSL's eager `select()`).
+fn phrase_end_bin(i: u32) -> f32 {
+    if (i + 1u < p.phrase_count) {
+        return p.phrase_start[(i + 1u) / 4u][(i + 1u) % 4u];
+    }
+    return f32(p.num_bins);
+}
+
+// Draws a scrolling phrase's label tab (and any attached key chip or BPM).
+fn draw_phrase_tab(
+    base: vec3<f32>,
+    x: f32,
+    y: f32,
+    k: f32,
+    i: u32,
+    kind: u32,
+    c: vec3<f32>,
+    lx: f32,
+    tab_top: f32,
+    tab_w: f32,
+    text_w: f32,
+    tempo: u32,
+) -> vec3<f32> {
+    var color = base;
+    let key = p.phrase_key[i / 4u][i % 4u];
+    if (key != 0u) {
+        color = key_chip(color, x, y, k, key, lx + tab_w + 2.0 * k, tab_top);
+    }
+    let cover = clamp(min(x + 0.5, lx + tab_w) - max(x - 0.5, lx), 0.0, 1.0);
+    if (cover > 0.0) {
+        color = over(color, c, 0.92 * cover);
+        let lum = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let ink = select(vec3<f32>(1.0), vec3<f32>(0.08, 0.07, 0.16), lum > 0.55);
+        color = over(color, ink, phrase_name(x, y, k, kind, lx + 4.0 * k, tab_top + 2.5 * k));
+        if (tempo != 0u) {
+            let after = lx + 4.0 * k + text_w;
+            let mid = clamp(0.9 * k - length(vec2<f32>(x - (after + 4.0 * k), y - (tab_top + 6.5 * k))) + 0.5, 0.0, 1.0);
+            let digits = tempo_text(x, y, k, tempo, after + 8.0 * k, tab_top + 2.5 * k);
+            color = over(color, ink, max(mid, digits));
+        }
+    }
+    return color;
+}
+
 // 3-Band, layered as rekordbox does it. Each band is its RMS body, solid
 // (no peak outlines), weighted so the highs stay a highlight on top rather
 // than the whole shape: the analysis lifts the mids and highs (by 1.4 and 2)
@@ -1055,8 +1109,19 @@ fn wave_ink(s: Slice, bin: f32) -> vec4<f32> {
         let white = MONO_HIGH_WHITE * smoothstep(0.1, 0.5, highs);
         return vec4<f32>(mix(tint * (0.45 + 0.55 * loud), vec3<f32>(1.0), white), 1.0);
     }
-    // RGB, and Stems for a track without them.
-    if (p.style == 0u && p.mode == 0u && p.live == 0u) {
+    if (p.style == 6u && p.live == 0u) {
+        let ph = phrase_at(bin);
+        if (ph >= 0) {
+            let i = u32(ph);
+            let tint = phrase_body_color(p.phrase_kind[i / 4u][i % 4u]);
+            let loud = smoothstep(QUIET_FROM, QUIET_TO, s.peak.w);
+            let highs = s.rms.z / BAND_LIFT.z / max(s.rms.w, 0.05);
+            let white = MONO_HIGH_WHITE * smoothstep(0.1, 0.5, highs);
+            return vec4<f32>(mix(tint * (0.45 + 0.55 * loud), vec3<f32>(1.0), white), 1.0);
+        }
+    }
+    // RGB, Stems for a track without them, and Phrases without phrases.
+    if ((p.style == 0u || (p.style == 6u && p.phrase_count == 0u)) && p.mode == 0u && p.live == 0u) {
         return vec4<f32>(rgb_live_color(s, bin), 1.0);
     }
     return vec4<f32>(band_color(s), 1.0);
@@ -1094,7 +1159,7 @@ fn shaded(ink: vec4<f32>, t: f32, glare: f32) -> vec3<f32> {
 // RGB's glare: the bass's share of the slice, so a kick or a bassline
 // glows on its centre line and mids and highs only darken at the edges.
 fn bass_glare(s: Slice) -> f32 {
-    if (p.style != 0u) {
+    if (p.style != 0u && !(p.style == 6u && (p.phrase_count == 0u || p.live == 1u))) {
         return 0.0;
     }
     let w = s.rms.xyz * s.rms.xyz / BAND_LIFT + 1e-5;
@@ -1307,12 +1372,14 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let y = frag.y;
     let k = max(p.scale, 1.0);
     let bin = column_bin(x);
+    let show_phrase_marks = p.phrase_opts.x == 1u;
+    let phrase_boxes = p.phrase_opts.y == 1u;
     // The overview keeps strips along the bottom, from the top: the
     // waveform, a dot at every minute, then the phrase bar.
     var bar_h = 0.0;
     var dots_h = 0.0;
     if (p.mode == 1u) {
-        bar_h = select(0.0, 6.0 * k, p.phrase_count > 0u);
+        bar_h = select(0.0, 6.0 * k, p.phrase_count > 0u && show_phrase_marks);
         dots_h = select(0.0, 6.0 * k, p.minute_bins > 0.0);
         // Too short to hold the strips under a waveform at least as tall
         // (drawn at a placeholder size): the waveform alone, never only the
@@ -1351,6 +1418,30 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Where the beat grid shows: over the track, and on a live deck on past
     // the play line too.
     let in_grid = has_track || (p.live == 1u && p.num_bins > 0u && bin >= 0.0);
+    // Look up the pixel's phrase once when any consumer below needs it.
+    var ph_here = -1;
+    if (p.phrase_count > 0u && has_track
+        && ((phrase_boxes && p.live == 0u && y < wave_h)
+            || (show_phrase_marks && bar_h > 0.0 && p.size.y - y <= bar_h + 0.5))) {
+        ph_here = phrase_at(bin);
+    }
+    // Full-height tinted phrase section boxes behind the beat grid and waveform.
+    if (phrase_boxes && ph_here >= 0 && y < wave_h && has_track && p.live == 0u) {
+        let pi = u32(ph_here);
+        let bs = p.phrase_start[pi / 4u][pi % 4u];
+        let be = phrase_end_bin(pi);
+        let is_active = p.play_bin >= bs && p.play_bin < be;
+        let bc = phrase_body_color(p.phrase_kind[pi / 4u][pi % 4u]);
+        let wash = select(
+            select(0.09, 0.16, is_active),
+            select(0.11, 0.17, is_active),
+            p.mode == 0u,
+        );
+        color = over(color, bc, wash);
+        if (p.mode == 0u && p.size.y >= 40.0 * k && y >= 14.0 * k && y <= 29.0 * k) {
+            color = over(color, bc, select(0.16, 0.24, is_active));
+        }
+    }
     // The tempo section this pixel is in: the last one starting before it.
     var sec = 0u;
     for (var i = 1u; i < p.grid_count; i = i + 1u) {
@@ -1549,22 +1640,20 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Phrases (overview): a bar along the bottom in each phrase's colour.
     // Each phrase starts exactly on its bar; the gap before the next one is
     // taken from the end of the phrase, so starts line up with cues and grid.
-    if (p.phrase_count > 0u && has_track && bar_h > 0.0) {
-        let ph = phrase_at(bin);
-        // How much of this pixel the gap before its phrase or before the
-        // next one covers (the first phrase's start, the track's, has none).
-        var edge = 0.0;
-        if (ph > 0) {
-            let i = u32(ph);
-            edge = gap_before(x, bin_x(p.phrase_start[i / 4u][i % 4u]), 2.0 * k);
-        }
-        let next = u32(ph + 1);
-        if (next < p.phrase_count) {
-            edge = max(edge, gap_before(x, bin_x(p.phrase_start[next / 4u][next % 4u]), 2.0 * k));
-        }
+    if (p.phrase_count > 0u && show_phrase_marks && has_track && bar_h > 0.0) {
         let from_bottom = p.size.y - y;
-        if (ph >= 0 && from_bottom <= bar_h + 0.5) {
-            let i = u32(ph);
+        if (from_bottom <= bar_h + 0.5 && ph_here >= 0) {
+            let i = u32(ph_here);
+            // How much of this pixel the gap before its phrase or before the
+            // next one covers (the first phrase's start, the track's, has none).
+            var edge = 0.0;
+            if (ph_here > 0) {
+                edge = gap_before(x, bin_x(p.phrase_start[i / 4u][i % 4u]), 2.0 * k);
+            }
+            let next = u32(ph_here + 1);
+            if (next < p.phrase_count) {
+                edge = max(edge, gap_before(x, bin_x(p.phrase_start[next / 4u][next % 4u]), 2.0 * k));
+            }
             let c = phrase_color(p.phrase_kind[i / 4u][i % 4u]);
             let a = clamp(bar_h - from_bottom + 0.5, 0.0, 1.0);
             color = over(color, c, a * 0.9 * (1.0 - edge));
@@ -1580,50 +1669,78 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let tab_h = 13.0 * k;
         let tabs = p.size.y >= 40.0 * k;
         let s = p.digit.w / (8.0 * k);
-        for (var i = 0u; i < p.phrase_count; i = i + 1u) {
-            let sx = bin_x(p.phrase_start[i / 4u][i % 4u]);
-            if (x < sx - 2.0 * k || x > sx + 120.0 * k) { continue; }
-            let kind = min(p.phrase_kind[i / 4u][i % 4u], 6u);
-            let c = phrase_color(kind);
-            color = over(color, c, line(x, sx, 0.75 * k) * 0.9);
-            if (tabs && y >= tab_top && y <= tab_top + tab_h) {
-                let text_w = p.word_width[kind / 4u][kind % 4u] / s;
-                // A tempo label that joined the flag: a dot, then its BPM.
-                let tempo = p.phrase_tempo[i / 4u][i % 4u];
-                var tempo_w = 0.0;
-                if (tempo != 0u) {
-                    tempo_w = 8.0 * k + tempo_width(tempo, k);
+        if (phrase_boxes && p.live == 0u) {
+            let in_tabs = tabs && y >= tab_top && y <= tab_top + tab_h;
+            for (var i = 0u; i < p.phrase_count; i = i + 1u) {
+                let sx = bin_x(p.phrase_start[i / 4u][i % 4u]);
+                if (x < sx - 2.0 * k) { continue; }
+                let ex = bin_x(phrase_end_bin(i));
+                if (x > ex + 2.0 * k) { continue; }
+                let near_line = abs(x - sx) <= 2.0 * k;
+                if (!near_line && !in_tabs) { continue; }
+                let kind = min(p.phrase_kind[i / 4u][i % 4u], 6u);
+                if (near_line) {
+                    let c = phrase_body_color(kind);
+                    color = over(color, c, line(x, sx, 0.75 * k) * 0.9);
                 }
-                let tab_w = text_w + tempo_w + 8.0 * k;
-                // A key change at the phrase: a chip in the key's colour
-                // just after the tab.
-                let key = p.phrase_key[i / 4u][i % 4u];
-                if (key != 0u) {
-                    color = key_chip(color, x, y, k, key, sx + tab_w + 2.0 * k, tab_top);
-                }
-                // How much of this pixel the tab covers. Its sides are
-                // smoothed like the lines, so the tab glides with the name
-                // in it: cut at whole pixels, its edges stepped while the
-                // name moved smoothly, and the name seemed to wobble.
-                let cover = clamp(min(x + 0.5, sx + tab_w) - max(x - 0.5, sx), 0.0, 1.0);
-                if (cover > 0.0) {
-                    color = over(color, c, 0.92 * cover);
-                    // Dark letters on the light colours, white on the others.
-                    let lum = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
-                    let ink = select(vec3<f32>(1.0), vec3<f32>(0.08, 0.07, 0.16), lum > 0.55);
-                    color = over(color, ink, phrase_name(x, y, k, kind, sx + 4.0 * k, tab_top + 2.5 * k));
+                if (in_tabs) {
+                    let text_w = p.word_width[kind / 4u][kind % 4u] / s;
+                    let tempo = p.phrase_tempo[i / 4u][i % 4u];
+                    var tempo_w = 0.0;
                     if (tempo != 0u) {
-                        let after = sx + 4.0 * k + text_w;
-                        let mid = clamp(0.9 * k - length(vec2<f32>(x - (after + 4.0 * k), y - (tab_top + 6.5 * k))) + 0.5, 0.0, 1.0);
-                        let digits = tempo_text(x, y, k, tempo, after + 8.0 * k, tab_top + 2.5 * k);
-                        color = over(color, ink, max(mid, digits));
+                        tempo_w = 8.0 * k + tempo_width(tempo, k);
                     }
+                    let tab_w = text_w + tempo_w + 8.0 * k;
+                    if (ex - sx >= tab_w + 6.0 * k) {
+                        let lx = min(max(sx, 4.0 * k), max(sx, ex - tab_w - 6.0 * k));
+                        if (x >= lx - 1.0 && x <= lx + tab_w + 60.0 * k) {
+                            let c = phrase_body_color(kind);
+                            color = draw_phrase_tab(color, x, y, k, i, kind, c, lx, tab_top, tab_w, text_w, tempo);
+                        }
+                    }
+                }
+            }
+            // Active section border framing the playing phrase in Boxes mode.
+            if (has_track && y < wave_h && ph_here >= 0) {
+                let pi = u32(ph_here);
+                let bs = p.phrase_start[pi / 4u][pi % 4u];
+                let be = phrase_end_bin(pi);
+                if (p.play_bin >= bs && p.play_bin < be) {
+                    let sx = bin_x(bs);
+                    let ex = bin_x(be);
+                    let bw = 1.5 * k;
+                    let in_x = clamp(min(x + 0.5, ex) - max(x - 0.5, sx), 0.0, 1.0);
+                    let top_b = clamp(bw - y + 0.5, 0.0, 1.0);
+                    let bot_b = clamp(bw - (wave_h - y) + 0.5, 0.0, 1.0);
+                    let left_b = clamp(bw - abs(x - (sx + bw * 0.5)) + 0.5, 0.0, 1.0);
+                    let right_b = clamp(bw - abs(x - (ex - bw * 0.5)) + 0.5, 0.0, 1.0);
+                    let border = in_x * max(max(top_b, bot_b), max(left_b, right_b));
+                    let bc = phrase_body_color(p.phrase_kind[pi / 4u][pi % 4u]);
+                    color = over(color, mix(bc, vec3<f32>(1.0), 0.22), border * 0.95);
+                }
+            }
+        } else if (show_phrase_marks) {
+            for (var i = 0u; i < p.phrase_count; i = i + 1u) {
+                let sx = bin_x(p.phrase_start[i / 4u][i % 4u]);
+                if (x < sx - 2.0 * k || x > sx + 120.0 * k) { continue; }
+                let kind = min(p.phrase_kind[i / 4u][i % 4u], 6u);
+                let c = phrase_color(kind);
+                color = over(color, c, line(x, sx, 0.75 * k) * 0.9);
+                if (tabs && y >= tab_top && y <= tab_top + tab_h) {
+                    let text_w = p.word_width[kind / 4u][kind % 4u] / s;
+                    let tempo = p.phrase_tempo[i / 4u][i % 4u];
+                    var tempo_w = 0.0;
+                    if (tempo != 0u) {
+                        tempo_w = 8.0 * k + tempo_width(tempo, k);
+                    }
+                    let tab_w = text_w + tempo_w + 8.0 * k;
+                    color = draw_phrase_tab(color, x, y, k, i, kind, c, sx, tab_top, tab_w, text_w, tempo);
                 }
             }
         }
         // A live deck shows the leading deck's phrases: a thin strip along
         // the top as well, so the coming one shows ahead of the play line.
-        if (p.live == 1u && y < 3.0 * k) {
+        if (p.live == 1u && show_phrase_marks && y < 3.0 * k) {
             let ph = phrase_at(bin);
             if (ph >= 0) {
                 let i = u32(ph);

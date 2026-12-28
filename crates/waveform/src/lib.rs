@@ -57,6 +57,10 @@ pub enum Style {
     /// One tint (the palette's `low`) shaded from dim where the lows lead
     /// to near white where the highs do: the Wave panel's Mono.
     Tone,
+    /// Each phrase section in its own colour, shaded from dim where quiet to
+    /// near white where the highs lead; [`Style::Rgb`] for a track without
+    /// phrases or on a live deck. Shader style `6u` (`5u` is [`Style::Tone`]).
+    Phrases,
 }
 
 /// Stems a waveform draws at most, as the engine plays them.
@@ -515,6 +519,9 @@ struct Params {
     /// xyz: the deck's low, mid and high EQ gains; w: 1 to follow them
     /// (see [`WaveformView::set_eq`]).
     eq: [f32; 4],
+    /// x: 1 = draw the overview's phrase bar and scrolling phrase flags;
+    /// y: 1 = full-height tinted phrase section boxes.
+    phrase_opts: [u32; 4],
 }
 
 /// The colours [`MarkKind::Level`]'s `color` 1 to 8 picks, as sRGB hex.
@@ -1148,6 +1155,10 @@ pub struct WaveformView {
     quality: Quality,
     /// The deck's EQ gains the waveform follows (see [`WaveformView::set_eq`]).
     eq: Option<[f32; 3]>,
+    /// Draws the overview's bottom phrase bar and scrolling phrase flags.
+    phrase_marks: bool,
+    /// Draws full-height tinted phrase section boxes and active border.
+    phrase_boxes: bool,
 }
 
 /// A view's column textures (see `columns` in the shader).
@@ -1218,6 +1229,8 @@ impl WaveformView {
             columns: None,
             quality: Quality::High,
             eq: None,
+            phrase_marks: true,
+            phrase_boxes: false,
         }
     }
 
@@ -1294,6 +1307,20 @@ impl WaveformView {
 
     pub fn set_live(&mut self, live: bool) {
         self.live = live;
+    }
+
+    /// Whether `Frame::phrases` draws the overview's bottom phrase bar and
+    /// the scrolling view's phrase flags. Off when phrase data is passed
+    /// only to colour [`Style::Phrases`] or for 2-Deck overviews whose strip
+    /// is drawn outside the waveform.
+    pub fn set_phrase_marks(&mut self, show: bool) {
+        self.phrase_marks = show;
+    }
+
+    /// Draws each phrase as a full-height tinted section box with a header
+    /// band and a bright border around the playing phrase.
+    pub fn set_phrase_boxes(&mut self, boxes: bool) {
+        self.phrase_boxes = boxes;
     }
 
     /// Lanes of marks drawn over the waveform (a live deck's notes or drum
@@ -1434,6 +1461,7 @@ impl WaveformView {
                 Style::Blue => 3,
                 Style::Stems => 4,
                 Style::Tone => 5,
+                Style::Phrases => 6,
             },
             scale,
             spread: DIGIT_SPREAD,
@@ -1501,6 +1529,7 @@ impl WaveformView {
                 (Mode::Scrolling, Some([low, mid, high])) => [low, mid, high, 1.0],
                 _ => [1.0, 1.0, 1.0, 0.0],
             },
+            phrase_opts: [self.phrase_marks as u32, self.phrase_boxes as u32, 0, 0],
         };
         if self.mode == Mode::Scrolling && self.live {
             match self.live_look {
@@ -1615,7 +1644,11 @@ impl WaveformView {
                     params.tempo_count[0] = n as u32 + 1;
                 }
             } else {
-                let joins = tempo_phrases(&f.phrases, &f.tempos);
+                let joins = if self.phrase_marks || self.phrase_boxes {
+                    tempo_phrases(&f.phrases, &f.tempos)
+                } else {
+                    vec![None; f.tempos.len()]
+                };
                 let mut n = 0;
                 for (t, join) in f.tempos.iter().zip(joins) {
                     match join {
@@ -1632,7 +1665,8 @@ impl WaveformView {
             }
             // Key labels: on the overview a tick along the top; scrolling,
             // on a phrase flag or a tab of their own.
-            let joins = if self.mode == Mode::Overview {
+            let joins = if self.mode == Mode::Overview || !(self.phrase_marks || self.phrase_boxes)
+            {
                 vec![None; f.keys.len()]
             } else {
                 key_phrases(&f.phrases, &f.keys)

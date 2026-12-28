@@ -76,13 +76,23 @@ Under them, each row's choices sit side by side, one click each:
     under it picks **Accent** (the default: your accent color, from
     Settings › Appearance), **White** (grey to white) or **Custom** (one of
     the accent swatches, picked in a row of dots under it).
+  - **Phrases**: colors each section of the track by its phrase (intro,
+    verse, build, chorus, drop, breakdown, outro), dimmer where the track
+    is quiet and lighter on high-frequency hits, so you can read song
+    structure straight off the waveform body. Falls back to RGB on tracks
+    without phrases yet and on live decks.
 - **Needle**: where the play line sits on the large waveforms. **Center**
   (the default) shows as much of what has played as what is coming;
   **Left** puts it a quarter of the way in, so three quarters of the
   waveform shows what is coming next.
-- **Phrases**: a switch for the colored phrase bar along the bottom of the
-  overviews and the phrase flags on the large waveforms (on at first). It
-  is the same switch as **Settings › Appearance › Phrases**.
+- **Phrases**: **Off**, **Flags** (on at first: the colored phrase bar
+  along the bottom of the overviews and start flags on the large waveforms),
+  or **Boxes** (full-height tinted section backgrounds behind the beat grid
+  and waveform, sticky header labels as wide sections scroll past, and a
+  bright border framing the playing section). Picking **Phrases** style
+  switches this to **Boxes** the first time (when **Phrases** is on); after
+  that your choice stays. **Settings › Appearance › Phrases** has the same
+  on/off switch plus a **Phrase display** (**Flags** or **Boxes**) choice.
 - **Lyrics**: a switch for the track's timed lyrics in cyan along the
   bottom of the large waveforms (on at first).
 - **EQ**: a switch (off at first) that makes each deck's large waveform
@@ -99,9 +109,9 @@ waveforms show the BPM where it changes.
 The changes show straight away and the menu stays open, so you can try them
 out.
 
-**Settings › Appearance › Waveform** has the same **Style**, **Shape**,
-**Size** and **Needle** choices as the menu; the colors of each style are
-picked in the menu.
+**Settings › Appearance › Waveform** has the same **Style**, **Size** and
+**Needle** choices as the menu; the colors of each style are picked in the
+menu.
 
 **Settings › Appearance › Waveform › Size follows gain**, on at first, makes a deck's
 large waveform taller or shorter as you turn its gain knob.
